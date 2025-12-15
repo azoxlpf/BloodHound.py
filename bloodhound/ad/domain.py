@@ -71,6 +71,10 @@ class ADDC(ADComputer):
             q = self.ad.dnsresolver.resolve(self.hostname, 'A', tcp=self.ad.dns_tcp)
             for rdata in q:
                 logging.debug('LDAP server IPv4: %s', str(rdata.address))
+                if self.ad.skip_connectivity_check:
+                    logging.debug('Skipping connectivity check, using IP: %s', rdata.address)
+                    ip = rdata.address
+                    break
                 logging.debug('Testing resolved hostname connectivity %s', rdata.address)
                 try:
                     _tmp_serv = ldap3.Server(rdata.address, connect_timeout=5)
@@ -85,38 +89,58 @@ class ADDC(ADComputer):
         except:
             logging.debug('No A records found')
 
-        try:
-            q6 = self.ad.dnsresolver.resolve(self.hostname, 'AAAA', tcp=self.ad.dns_tcp)
-            for rdata in q6:
-                logging.debug('LDAP server IPv6: %s', str(rdata.address))
-                logging.info('Testing resolved hostname connectivity %s', rdata.address)
-                try:
-                    logging.info('Trying LDAP connection to %s', rdata.address)
-                    _tmp_serv = ldap3.Server(rdata.address, connect_timeout=5)
-                    _conn = ldap3.Connection(_tmp_serv)
-                    _bind = _conn.bind()
-                except ldap3.core.exceptions.LDAPSocketOpenError:
-                    continue
-                except ldap3.core.exceptions.LDAPInvalidServerError:
-                    logging.error('LDAP3 did not like address: %s', rdata.address)
-                    continue
-                else:
-                    if _conn:
-                        logging.debug('Successful connection to: %s', rdata.address)
+        if not ip:
+            try:
+                q6 = self.ad.dnsresolver.resolve(self.hostname, 'AAAA', tcp=self.ad.dns_tcp)
+                for rdata in q6:
+                    logging.debug('LDAP server IPv6: %s', str(rdata.address))
+                    if self.ad.skip_connectivity_check:
+                        logging.debug('Skipping connectivity check, using IPv6: %s', rdata.address)
                         ip = f'[{rdata.address}]'
-        except:
-            logging.debug('No AAAA records found')
+                        break
+                    logging.info('Testing resolved hostname connectivity %s', rdata.address)
+                    try:
+                        logging.info('Trying LDAP connection to %s', rdata.address)
+                        _tmp_serv = ldap3.Server(rdata.address, connect_timeout=5)
+                        _conn = ldap3.Connection(_tmp_serv)
+                        _bind = _conn.bind()
+                    except ldap3.core.exceptions.LDAPSocketOpenError:
+                        continue
+                    except ldap3.core.exceptions.LDAPInvalidServerError:
+                        logging.error('LDAP3 did not like address: %s', rdata.address)
+                        continue
+                    else:
+                        if _conn:
+                            logging.debug('Successful connection to: %s', rdata.address)
+                            ip = f'[{rdata.address}]'
+            except:
+                logging.debug('No AAAA records found')
 
         if not ip:
             logging.error('Failed to resolve LDAP server IP')
             return False
 
+        # If single_ldap_connection mode and resolver requested, reuse main connection
+        if resolver and self.ad.single_ldap_connection:
+            if self.ldap is not None:
+                logging.debug('Reusing main LDAP connection for resolver (single connection mode)')
+                self.resolverldap = self.ldap
+                return True
+            # If main connection doesn't exist yet, create it
+            logging.debug('Creating main LDAP connection (will be reused for resolver)')
+
         ldap = self.ad.auth.getLDAPConnection(hostname=self.hostname, ip=ip,
                                               baseDN=self.ad.baseDN, protocol=protocol)
         if resolver:
             self.resolverldap = ldap
+            # Also set as main if in single connection mode
+            if self.ad.single_ldap_connection and self.ldap is None:
+                self.ldap = ldap
         else:
             self.ldap = ldap
+            # Also set as resolver if in single connection mode
+            if self.ad.single_ldap_connection:
+                self.resolverldap = ldap
         return ldap is not None
 
     def gc_connect(self, protocol='ldap'):
@@ -632,7 +656,7 @@ Active Directory data and cache
 """
 class AD(object):
 
-    def __init__(self, domain=None, auth=None, nameserver=None, dns_tcp=False, dns_timeout=3.0, use_ldaps=False):
+    def __init__(self, domain=None, auth=None, nameserver=None, dns_tcp=False, dns_timeout=3.0, use_ldaps=False, skip_connectivity_check=False, single_ldap_connection=False):
         self.domain = domain
         # Object of type ADDomain, added later
         self.domain_object = None
@@ -644,6 +668,10 @@ class AD(object):
         self._kdcs = []
         # Global catalog servers
         self._gcs = []
+        # Skip connectivity check (useful for SOCKS proxy)
+        self.skip_connectivity_check = skip_connectivity_check
+        # Reuse main LDAP connection for resolver (required for SOCKS proxy)
+        self.single_ldap_connection = single_ldap_connection
 
         self.domains = {}
         self.nbdomains = {}
