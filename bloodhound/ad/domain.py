@@ -147,6 +147,13 @@ class ADDC(ADComputer):
         """
         Connect to the global catalog
         """
+        if self.ad.single_ldap_connection:
+            if self.ldap is not None:
+                logging.debug('Reusing main LDAP connection for GC queries (single connection mode)')
+                self.gcldap = self.ldap
+                return True
+            logging.warning('Single LDAP connection mode but no main connection available for GC, falling back to normal GC connect')
+
         if self.hostname in self.ad.gcs():
             # This server is a Global Catalog
             initial_server = self.hostname
